@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# herdr-voice installer for macOS (and Linux).
+# herdr-voice installer for macOS and Linux.
 #   curl -fsSL https://raw.githubusercontent.com/x-zh/herdr-voice/main/install.sh | bash
 # Run it again to update. Open the Herdr app first.
 set -euo pipefail
 
 FROM=https://raw.githubusercontent.com/x-zh/herdr-voice/main/mod/voice
 BASE="$HOME/.herdr-voice"
-MODEL="$BASE/models/ggml-large-v3-turbo-q5_0.bin"
+MODEL="$BASE/models/ggml-large-v3-turbo-q5_0.bin" SIZE="550 MB"
 MOD="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/voice"
 PATH="$PATH:$HOME/.local/bin:/Applications/Herdr.app/Contents/MacOS"
 
@@ -17,19 +17,60 @@ download() { curl -fL --progress-bar -o "$2.part" "$1" && mv "$2.part" "$2"; }
 
 herdr-app status >/dev/null 2>&1 || die "The Herdr app isn't running. Install it (https://herdr.dev), open it, then run this again."
 
-# ffmpeg records the mic; whisper.cpp turns speech into text.
-if have brew; then
-  have ffmpeg || { say "Installing ffmpeg"; brew install ffmpeg </dev/null; }
-  have whisper-server || { say "Installing whisper.cpp"; brew install whisper-cpp </dev/null; }
-fi
-have ffmpeg && have whisper-server || die "ffmpeg and whisper.cpp are needed. On a Mac, install Homebrew (https://brew.sh) and run this again."
+mkdir -p "$BASE/bin" "$BASE/models" "$MOD"
 
-mkdir -p "$BASE/models" "$MOD"
-[ -f "$MODEL" ] || { say "Downloading the speech model (550 MB)"; download "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${MODEL##*/}" "$MODEL"; }
+# ffmpeg records the mic; whisper.cpp turns speech into text.
+if [ "$(uname -s)" = Darwin ]; then
+  if have brew; then
+    have ffmpeg || { say "Installing ffmpeg"; brew install ffmpeg </dev/null; }
+    have whisper-server || { say "Installing whisper.cpp"; brew install whisper-cpp </dev/null; }
+  fi
+  have ffmpeg && have whisper-server || die "ffmpeg and whisper.cpp are needed. Install Homebrew (https://brew.sh) and run this again."
+  FFMPEG="$(command -v ffmpeg)" SERVER="$(command -v whisper-server)"
+else
+  # The mic comes through PulseAudio (or PipeWire, which speaks it too). Not every ffmpeg can: Homebrew's may not.
+  find_ffmpeg() {
+    for FFMPEG in "$(command -v ffmpeg)" /usr/bin/ffmpeg; do
+      [ -x "$FFMPEG" ] && "$FFMPEG" -hide_banner -demuxers 2>/dev/null | grep -w pulse >/dev/null && return
+    done
+    return 1
+  }
+  root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi </dev/null; } # (sudo asks for the password on the terminal)
+  if ! find_ffmpeg; then
+    say "Installing ffmpeg"
+    if have apt-get; then root apt-get update && root apt-get install -y ffmpeg
+    elif have dnf; then root dnf install -y ffmpeg-free
+    elif have pacman; then root pacman -S --needed --noconfirm ffmpeg
+    elif have zypper; then root zypper --non-interactive install ffmpeg
+    fi || true
+    find_ffmpeg || die "An ffmpeg that can record from PulseAudio is needed. Install it with your package manager, then run this again."
+  fi
+
+  # Your own whisper-server if there is one (built for your GPU, say), else whisper.cpp's build, which uses the CPU.
+  SERVER="$(command -v whisper-server || echo "$BASE/bin/whisper-server")"
+  if [ ! -x "$SERVER" ]; then
+    case "$(uname -m)" in
+      x86_64 | amd64) build=whisper-bin-ubuntu-x64 ;;
+      aarch64 | arm64) build=whisper-bin-ubuntu-arm64 ;;
+      *) die "whisper.cpp has no build for $(uname -m). Build it (https://github.com/ggml-org/whisper.cpp), put whisper-server on your PATH, then run this again." ;;
+    esac
+    say "Downloading whisper.cpp ($build)"
+    download "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/$build.tar.gz" "$BASE/$build.tar.gz"
+    tar -xzf "$BASE/$build.tar.gz" -C "$BASE/bin" --strip-components=1
+    rm "$BASE/$build.tar.gz"
+  fi
+  # On a CPU the large model takes longer than the talking did.
+  [ "$SERVER" != "$BASE/bin/whisper-server" ] || MODEL="$BASE/models/ggml-small-q5_1.bin" SIZE="190 MB"
+  why="$("$SERVER" --help 2>&1)" || die "whisper-server doesn't run here:
+$why
+If a library is missing (libgomp, say), install it. If your system is too old for this build, build whisper.cpp yourself and put whisper-server on your PATH. Then run this again."
+fi
+
+[ -f "$MODEL" ] || { say "Downloading the speech model ($SIZE)"; download "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${MODEL##*/}" "$MODEL"; }
 
 # Where things are. Yours to edit: never overwritten.
 [ -f "$BASE/config.json" ] || printf '{\n  "ffmpeg": "%s",\n  "server": "%s",\n  "model": "%s"\n}\n' \
-  "$(command -v ffmpeg)" "$(command -v whisper-server)" "$MODEL" > "$BASE/config.json"
+  "$FFMPEG" "$SERVER" "$MODEL" > "$BASE/config.json"
 
 # The mod: from this checkout, or downloaded.
 say "Installing the mod into $MOD"
@@ -50,6 +91,6 @@ cat <<EOF
 
 Done. In any Herdr terminal, hold Space and talk; let go to type it.
 Tapping Space types a space as usual.
-macOS asks Herdr for the microphone the first time: allow it, then hold Space again.
 Settings: $BASE/config.json (see README)
 EOF
+[ "$(uname -s)" != Darwin ] || echo "macOS asks Herdr for the microphone the first time: allow it, then hold Space again."
