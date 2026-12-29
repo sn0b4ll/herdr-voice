@@ -3,7 +3,7 @@
 Push-to-talk voice typing for the [Herdr app](https://herdr.dev). Hold **Space** in any terminal pane and talk; a small pill shows your words as you speak. Let go, and the finished text is typed into the prompt.
 
 - Works with Claude Code and any other program, including terminals on **remote machines**. Audio is recorded and transcribed on the computer in front of you, then pasted into the pane.
-- Runs fully offline with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and the `large-v3-turbo` model. It handles English, Chinese and about 100 other languages, and detects the language by itself.
+- Runs fully offline with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and the `large-v3-turbo` model (on Linux without a GPU build, the smaller `small`). It handles English, Chinese and about 100 other languages, and detects the language by itself.
 - Tapping Space still types a space.
 - Pressing Enter right after letting go is safe: it waits until the text is in.
 
@@ -17,6 +17,12 @@ Open the Herdr app first. Then run one command.
 curl -fsSL https://raw.githubusercontent.com/x-zh/herdr-voice/main/install.sh | bash
 ```
 
+**Linux** (x86_64 or arm64, with PipeWire or PulseAudio):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/x-zh/herdr-voice/main/install.sh | bash
+```
+
 **Windows** (PowerShell):
 
 ```powershell
@@ -25,13 +31,19 @@ irm https://raw.githubusercontent.com/x-zh/herdr-voice/main/install.ps1 | iex
 
 The installer:
 
-1. Installs `ffmpeg` and `whisper.cpp` if they're missing: with Homebrew on macOS; on Windows with winget and the whisper.cpp release (the CUDA build when there's an NVIDIA GPU).
-2. Downloads the speech model (550 MB) to `~/.herdr-voice/models`, and writes `~/.herdr-voice/config.json`.
+1. Installs `ffmpeg` and `whisper.cpp` if they're missing: with Homebrew on macOS; on Linux with your package manager (apt, dnf, pacman or zypper; it asks for your password) and the whisper.cpp release; on Windows with winget and the whisper.cpp release (the CUDA build when there's an NVIDIA GPU).
+2. Downloads the speech model (550 MB; 190 MB for `small`) to `~/.herdr-voice/models`, and writes `~/.herdr-voice/config.json`.
 3. Copies the mod to `~/.config/herdr-app/mods/voice` and opens it. The mod adds `"space": "voice.space"` to the `terminal` section of `keys.json`.
 
 To update, run the same command again.
 
 On macOS, the first time you hold Space, the system asks whether Herdr may use the microphone. Allow it, then hold Space again.
+
+### Linux: using your GPU
+
+whisper.cpp's ready-made Linux build only uses the CPU, where `large-v3-turbo` is too slow to talk to: 11 seconds of speech took 20 seconds on a fast desktop. So the installer picks `small` there, which took 4 seconds but makes more mistakes.
+
+For the large model, [build whisper.cpp](https://github.com/ggml-org/whisper.cpp#readme) for your GPU (CUDA or Vulkan) and put `whisper-server` on your PATH before you install: the installer then uses it. If you've installed already, delete `~/.herdr-voice/config.json`, run `hc kill voice-whisper` and run the installer again.
 
 ## Using it
 
@@ -60,6 +72,7 @@ On macOS, the first time you hold Space, the system asks whether Herdr may use t
 - `input`: which microphone:
   - macOS: `":0"`, `":1"`, …. List them with `ffmpeg -f avfoundation -list_devices true -i ""`.
   - Windows: the device name, from `ffmpeg -list_devices true -f dshow -i dummy`.
+  - Linux: the PulseAudio source name, from `pactl list short sources`. Without it, your default microphone.
   - or a list of ffmpeg input arguments, for anything else.
 - `port`: whisper-server's port (default 8178).
 
